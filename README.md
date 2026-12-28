@@ -72,3 +72,60 @@ git clone https://github.com/MohsinSyed130605/Klipwerk.git
 cd Klipwerk
 pip install -r requirements.txt
 ```
+
+- **Windows:** Double-click `run.bat` or run `python main.py`
+- **Linux:** Run `./run.sh` or `python3 main.py`
+  *(On Linux, ensure Tkinter is installed: `sudo apt install python3-tk`)*
+
+*(Optional)* For clipboard watching on Linux, ensure `xclip` or `wl-clipboard` is installed:
+```bash
+sudo apt install xclip      # Debian / Ubuntu / Mint
+sudo dnf install xclip      # Fedora
+```
+
+---
+
+## 🔨 Building Releases
+
+### Windows (Installer)
+Run:
+```cmd
+build.bat
+```
+Produces:
+- `.\Klipwerk-Setup-x64.exe` (Inno Setup installer wizard)
+
+### Linux (AppImage & Binary)
+Run:
+```bash
+chmod +x build.sh
+./build.sh
+```
+Produces:
+- `.\Klipwerk` (Standalone Linux executable)
+- `.\Klipwerk-x64.AppImage` (Universal Linux AppImage)
+
+---
+
+## 📋 Supported Sites
+
+Any site supported by yt-dlp, including:
+YouTube • YouTube Music • Vimeo • Twitch • SoundCloud • Twitter/X • TikTok • Instagram • Reddit • Dailymotion • and [1000+ more](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md)
+
+---
+
+## 📄 License
+
+Klipwerk is open-source software licensed under the [BSD 3-Clause License](LICENSE).
+
+Third-party libraries, engines (such as yt-dlp and FFmpeg), and font assets retain their respective open-source licenses as documented in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+
+---
+
+## 🙏 Credits
+
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp) — the core download engine
+- [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter) — modern Python UI framework
+- [Phosphor Icons](https://phosphoricons.com) — crisp vector icon system
+- [Vividl](https://github.com/Bluegrams/Vividl) — UX inspiration
+

@@ -27,7 +27,7 @@ try:
     req = urllib.request.Request(API_BASE + '/assets', headers={**AUTH, 'Accept': 'application/vnd.github+json'})
     with urllib.request.urlopen(req, timeout=30) as resp:
         existing = json.loads(resp.read().decode())
-        target_names = {'Klipwerk-Setup-x64.exe', 'Klipwerk-Portable-x64.exe', 'Klipwerk-Source-v1.1.0.zip'}
+        target_names = {'Klipwerk-Setup-x64.exe', 'Klipwerk-Source-v1.1.0.zip'}
         for asset in existing:
             if asset.get('name') in target_names:
                 aid = asset.get('id')
@@ -40,7 +40,6 @@ except Exception as e:
 
 files = [
     ('Klipwerk-Setup-x64.exe',       'application/vnd.microsoft.portable-executable'),
-    ('Klipwerk-Portable-x64.exe',    'application/vnd.microsoft.portable-executable'),
     ('Klipwerk-Source-v1.1.0.zip',   'application/zip'),
 ]
 
