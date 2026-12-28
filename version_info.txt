@@ -4,8 +4,8 @@
 
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 0, 0),
-    prodvers=(1, 0, 0, 0),
+    filevers=(1, 1, 0, 0),
+    prodvers=(1, 1, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -21,12 +21,12 @@ VSVersionInfo(
           [
             StringStruct(u'CompanyName',      u'Klipwerk'),
             StringStruct(u'FileDescription',  u'Klipwerk - Fast & Modern Video Downloader'),
-            StringStruct(u'FileVersion',      u'1.0.0'),
+            StringStruct(u'FileVersion',      u'1.1.0'),
             StringStruct(u'InternalName',     u'Klipwerk'),
             StringStruct(u'LegalCopyright',   u'BSD 3-Clause License'),
             StringStruct(u'OriginalFilename', u'Klipwerk.exe'),
             StringStruct(u'ProductName',      u'Klipwerk'),
-            StringStruct(u'ProductVersion',   u'1.0.0'),
+            StringStruct(u'ProductVersion',   u'1.1.0'),
           ]
         )
       ]

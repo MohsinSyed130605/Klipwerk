@@ -46,7 +46,7 @@ EXCLUDED_FILENAMES = {
 def create_source_archive(output_path: Path | str | None = None) -> Path:
     """Package clean repository source files into a zip file."""
     if output_path is None:
-        target_zip = ROOT_DIR / "Klipwerk-Source-v1.0.0.zip"
+        target_zip = ROOT_DIR / "Klipwerk-Source-v1.1.0.zip"
     else:
         target_zip = Path(output_path).resolve()
 

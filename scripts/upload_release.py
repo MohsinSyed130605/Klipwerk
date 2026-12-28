@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Upload release assets to GitHub v1.0.0."""
+"""Upload release assets to GitHub v1.1.0."""
 import subprocess, urllib.request, json, os, sys
 
 def get_token():
@@ -27,7 +27,7 @@ try:
     req = urllib.request.Request(API_BASE + '/assets', headers={**AUTH, 'Accept': 'application/vnd.github+json'})
     with urllib.request.urlopen(req, timeout=30) as resp:
         existing = json.loads(resp.read().decode())
-        target_names = {'Klipwerk-Setup-x64.exe', 'Klipwerk-Portable-x64.exe', 'Klipwerk-Source-v1.0.0.zip'}
+        target_names = {'Klipwerk-Setup-x64.exe', 'Klipwerk-Portable-x64.exe', 'Klipwerk-Source-v1.1.0.zip'}
         for asset in existing:
             if asset.get('name') in target_names:
                 aid = asset.get('id')
@@ -41,7 +41,7 @@ except Exception as e:
 files = [
     ('Klipwerk-Setup-x64.exe',       'application/vnd.microsoft.portable-executable'),
     ('Klipwerk-Portable-x64.exe',    'application/vnd.microsoft.portable-executable'),
-    ('Klipwerk-Source-v1.0.0.zip',   'application/zip'),
+    ('Klipwerk-Source-v1.1.0.zip',   'application/zip'),
 ]
 
 for fname, ctype in files:
@@ -64,4 +64,4 @@ for fname, ctype in files:
     except Exception as e:
         print('  ERROR:', e)
 
-print('\nAll done. Visit: https://github.com/MohsinSyed130605/Klipwerk/releases/tag/v1.0.0')
+print('\nAll done. Visit: https://github.com/MohsinSyed130605/Klipwerk/releases/tag/v1.1.0')

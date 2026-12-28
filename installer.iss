@@ -1,7 +1,7 @@
 ; Klipwerk installer script
 
 #define MyAppName "Klipwerk"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "Klipwerk"
 #define MyAppURL "https://github.com/MohsinSyed130605/Klipwerk"
 #define MyAppExeName "Klipwerk.exe"
