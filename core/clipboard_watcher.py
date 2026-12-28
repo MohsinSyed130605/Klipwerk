@@ -46,6 +46,10 @@ class ClipboardWatcher:
     def start(self) -> None:
         if not _HAS_PYPERCLIP or self._running:
             return
+        try:
+            self._last = pyperclip.paste() or ""
+        except Exception:
+            self._last = ""
         self._running = True
         self._thread = threading.Thread(target=self._loop, daemon=True, name="ClipboardWatcher")
         self._thread.start()

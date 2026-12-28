@@ -93,6 +93,7 @@ class DownloadCard(ctk.CTkFrame):
         on_download: Callable,
         on_remove: Callable,
         on_cancel: Callable | None = None,
+        on_pause: Callable | None = None,
         **kwargs,
     ):
         super().__init__(
@@ -111,6 +112,7 @@ class DownloadCard(ctk.CTkFrame):
         self._on_download = on_download
         self._on_remove = on_remove
         self._on_cancel = on_cancel
+        self._on_pause = on_pause
 
         self.status = "queued"
         self._custom_title = ""
@@ -350,6 +352,19 @@ class DownloadCard(ctk.CTkFrame):
         )
         self._cancel_btn.pack(side="right")
 
+        self._pause_btn = ctk.CTkButton(
+            self._active_stats,
+            text="",
+            image=get_icon("pause", size=14, color=TEXT_SECONDARY),
+            width=18,
+            height=18,
+            corner_radius=3,
+            fg_color="transparent",
+            hover_color="#2A3038",
+            command=self._on_pause_toggle,
+        )
+        self._pause_btn.pack(side="right", padx=(0, 4))
+
         self._prog_bar = ctk.CTkProgressBar(
             self._active_box,
             width=150,
@@ -429,7 +444,13 @@ class DownloadCard(ctk.CTkFrame):
 
             # ── Tier 2: Background Enrichment (yt-dlp extract_flat) ───
             try:
-                info = fetch_info(self.url, is_playlist=False, extract_flat=True)
+                info = fetch_info(
+                    self.url,
+                    is_playlist=False,
+                    extract_flat=True,
+                    cookies_from_browser=self._settings.get("cookies_from_browser", ""),
+                    custom_args=self._settings.get("custom_args", ""),
+                )
                 if info:
                     self._update_queue.put(("info", self.card_id, info))
                     if not self._has_custom_thumb:
@@ -743,6 +764,7 @@ class DownloadCard(ctk.CTkFrame):
                 self._prog_bar.set(0.5)
 
             self._speed_lbl.configure(text=_fmt_speed(speed))
+            self._pause_btn.configure(image=get_icon("pause", size=14, color=TEXT_SECONDARY))
             if "filename" in data:
                 self._output_path = data["filename"]
 
@@ -758,6 +780,20 @@ class DownloadCard(ctk.CTkFrame):
             if "filename" in data:
                 self._output_path = data["filename"]
             self._apply_status_styling()
+
+    def update_paused(self) -> None:
+        """Mark this card as paused, freezing progress at its last value."""
+        if self.status in ("done", "error"):
+            return
+        self.status = "paused"
+        self._speed_bps = 0.0
+        self._speed_lbl.configure(text="Paused")
+        self._pause_btn.configure(image=get_icon("play", size=14, color=STATUS_QUEUED))
+        self._fmt_menu.configure(state="disabled")
+        self._wrench_btn.configure(state="disabled")
+        self._edit_btn.configure(state="disabled")
+        self._show_active_controls()
+        self._apply_status_styling()
 
     def update_done(self, output_path: str = "") -> None:
         if output_path:
@@ -853,15 +889,17 @@ class DownloadCard(ctk.CTkFrame):
         self.quality = quality
         self.video_format = video_format
 
-    def start_download(self) -> None:
+    def start_download(self, resume: bool = False) -> None:
         if self.status in ("downloading", "converting", "active"):
             return
         self.status = "active"
         self._apply_status_styling()
         self._show_active_controls()
-        self._speed_lbl.configure(text="Starting...")
-        self._size_lbl.configure(text="—")
-        self._prog_bar.set(0)
+        self._speed_lbl.configure(text="Resuming..." if resume else "Starting...")
+        self._pause_btn.configure(image=get_icon("pause", size=14, color=TEXT_SECONDARY))
+        if not resume:
+            self._size_lbl.configure(text="—")
+            self._prog_bar.set(0)
         self._fmt_menu.configure(state="disabled")
         self._wrench_btn.configure(state="disabled")
         self._edit_btn.configure(state="disabled")
@@ -873,9 +911,21 @@ class DownloadCard(ctk.CTkFrame):
             self._custom_title,
         )
 
+    def resume_download(self) -> None:
+        if self.status == "paused":
+            self.start_download(resume=True)
+
     def start_download_if_ready(self) -> None:
-        if self.status in ("ready", "idle", "queued", "error"):
-            self.start_download()
+        if self.status in ("ready", "idle", "queued", "paused", "error"):
+            self.start_download(resume=(self.status == "paused"))
+
+    def _on_pause_toggle(self) -> None:
+        if self.status == "paused":
+            self.resume_download()
+        elif self.status in ("downloading", "converting", "active"):
+            if self._on_pause:
+                self._on_pause(self.card_id)
+            self.update_paused()
 
     def _on_cancel_click(self) -> None:
         if self._on_cancel:
@@ -883,7 +933,7 @@ class DownloadCard(ctk.CTkFrame):
         self.stop_download()
 
     def stop_download(self) -> None:
-        if self.status in ("downloading", "converting", "queued", "active"):
+        if self.status in ("downloading", "converting", "queued", "active", "paused"):
             self.status = "queued"
             self._speed_bps = 0.0
             self._size_lbl.configure(text="—")

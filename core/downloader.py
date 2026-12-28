@@ -1,11 +1,17 @@
 """Media extraction and download manager using yt-dlp."""
 
 import io
+import subprocess
+import sys
 import threading
+import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, Future
 from pathlib import Path
 from typing import Callable
+
+from core.errors import friendly_error
+from core.updater import find_ytdlp_binary
 
 try:
     import yt_dlp
@@ -99,22 +105,49 @@ def sanitize_filename(name: str) -> str:
     return cleaned[:180]
 
 
+def extract_video_id(url: str) -> str | None:
+    """Extract a YouTube video ID from *url* without making any network requests."""
+    import re
+    if not url:
+        return None
+    yt_m = re.search(
+        r"(?:youtu\.be/|youtube\.com/(?:watch\?v=|embed/|shorts/|v/))([a-zA-Z0-9_-]{11})",
+        url,
+    )
+    return yt_m.group(1) if yt_m else None
+
+
+def find_existing_download(output_dir: str, url: str) -> Path | None:
+    """Check cheaply on disk whether a video with the same ID is already in *output_dir*."""
+    import glob
+    vid_id = extract_video_id(url)
+    if not vid_id or not output_dir:
+        return None
+    out_p = Path(output_dir)
+    if not out_p.exists():
+        return None
+    pattern = str(out_p / f"* {glob.escape(f'[{vid_id}]')}.*")
+    for match in glob.glob(pattern):
+        mp = Path(match)
+        if mp.is_file() and not mp.name.endswith((".part", ".temp", ".ytdl")):
+            return mp
+    return None
+
+
 def fetch_quick_meta(url: str) -> dict:
     """
     Sub-second metadata retrieval for YouTube and supported media.
     Extracts video ID and queries the fast oEmbed endpoint (~300-400ms).
     Returns dict with title, uploader, thumbnail, or empty dict if not available.
     """
-    import re
     import json
     import ssl
     import urllib.request
     import urllib.error
 
     meta = {}
-    yt_m = re.search(r"(?:youtu\.be/|youtube\.com/(?:watch\?v=|embed/|shorts/|v/))([a-zA-Z0-9_-]{11})", url)
-    if yt_m:
-        vid_id = yt_m.group(1)
+    vid_id = extract_video_id(url)
+    if vid_id:
         meta["video_id"] = vid_id
         meta["thumbnail"] = f"https://i.ytimg.com/vi/{vid_id}/hqdefault.jpg"
         meta["fallback_thumbnail"] = f"https://i.ytimg.com/vi/{vid_id}/mqdefault.jpg"
@@ -144,7 +177,34 @@ def fetch_quick_meta(url: str) -> dict:
     return meta
 
 
-def fetch_info(url: str, is_playlist: bool = False, extract_flat: bool = True) -> dict:
+def _parse_custom_args(custom_args: str) -> dict:
+    """Parse supported yt-dlp flags from a free-text custom arguments string."""
+    import shlex
+    parsed: dict = {}
+    if not custom_args:
+        return parsed
+    try:
+        for token in shlex.split(custom_args):
+            if token.startswith("--proxy="):
+                parsed["proxy"] = token.split("=", 1)[1]
+            elif token == "--no-check-certificate":
+                parsed["nocheckcertificate"] = True
+            elif token.startswith("--cookies="):
+                parsed["cookiefile"] = token.split("=", 1)[1]
+            elif token.startswith("--user-agent="):
+                parsed["user_agent"] = token.split("=", 1)[1]
+    except Exception:
+        pass
+    return parsed
+
+
+def fetch_info(
+    url: str,
+    is_playlist: bool = False,
+    extract_flat: bool = True,
+    cookies_from_browser: str = "",
+    custom_args: str = "",
+) -> dict:
     """
     Extract metadata for *url* without downloading.
     Returns the yt-dlp info dict.  Raises on error.
@@ -159,6 +219,9 @@ def fetch_info(url: str, is_playlist: bool = False, extract_flat: bool = True) -
         "extract_flat": extract_flat,
         "socket_timeout": 10,
     }
+    if cookies_from_browser:
+        opts["cookiesfrombrowser"] = (cookies_from_browser, None, None, None)
+    opts.update(_parse_custom_args(custom_args))
     with yt_dlp.YoutubeDL(opts) as ydl:
         return ydl.extract_info(url, download=False)
 
@@ -178,6 +241,12 @@ def _build_opts(
     hw_accel: str = "auto",
     custom_args: str = "",
     custom_title: str = "",
+    write_subtitles: bool = False,
+    subtitle_langs: str = "en",
+    embed_subtitles: bool = True,
+    auto_subtitles: bool = False,
+    sponsorblock: str = "off",
+    cookies_from_browser: str = "",
 ) -> dict:
     is_audio = quality in AUDIO_QUALITIES or video_format.upper() in ("MP3", "M4A", "WAV", "FLAC", "OPUS", "OGG")
     if is_audio and quality not in AUDIO_QUALITIES:
@@ -186,7 +255,7 @@ def _build_opts(
         fmt = _QUALITY_FMT.get(quality, "bestvideo+bestaudio/best")
 
     safe_title = sanitize_filename(custom_title) if custom_title else ""
-    out_tmpl = f"{safe_title}.%(ext)s" if safe_title else "%(title)s.%(ext)s"
+    out_tmpl = f"{safe_title}.%(ext)s" if safe_title else "%(title).120s [%(id)s].%(ext)s"
     opts: dict = {
         "format": fmt,
         "outtmpl": str(Path(output_dir) / out_tmpl),
@@ -194,7 +263,8 @@ def _build_opts(
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        "overwrites": True,
+        "overwrites": False,
+        "continuedl": True,
         "windows_filenames": True,
         "postprocessors": [],
     }
@@ -272,26 +342,46 @@ def _build_opts(
             opts.setdefault("postprocessor_args", {})
             opts["postprocessor_args"]["ffmpeg"] = ["-vcodec", "h264_amf"]
 
+    # Subtitles
+    if write_subtitles:
+        langs = [l.strip() for l in (subtitle_langs or "en").split(",") if l.strip()]
+        if not langs:
+            langs = ["en"]
+        opts["writesubtitles"] = True
+        opts["writeautomaticsub"] = bool(auto_subtitles)
+        opts["subtitleslangs"] = langs
+        opts["subtitlesformat"] = "srt/best"
+        if embed_subtitles and not is_audio:
+            opts["postprocessors"].append({"key": "FFmpegEmbedSubtitle"})
+
+    # SponsorBlock (using yt-dlp's SponsorBlockPP + ModifyChaptersPP)
+    # SponsorBlockPP marks segments as chapters; ModifyChaptersPP removes them.
+    if sponsorblock in ("mark", "remove"):
+        sb_cats = ["sponsor", "selfpromo", "interaction", "intro", "outro"]
+        opts["postprocessors"].append({
+            "key": "SponsorBlock",
+            "when": "after_filter",
+            "categories": sb_cats,
+        })
+        if sponsorblock == "remove":
+            opts["postprocessors"].append({
+                "key": "ModifyChapters",
+                "when": "after_filter",
+                "remove_sponsor_segments": sb_cats,
+            })
+
+    # Browser cookies
+    if cookies_from_browser:
+        opts["cookiesfrombrowser"] = (cookies_from_browser, None, None, None)
+
     # Custom arguments
     if custom_args:
-        import shlex
-        try:
-            for token in shlex.split(custom_args):
-                if token.startswith("--proxy="):
-                    opts["proxy"] = token.split("=", 1)[1]
-                elif token == "--no-check-certificate":
-                    opts["nocheckcertificate"] = True
-                elif token.startswith("--cookies="):
-                    opts["cookiefile"] = token.split("=", 1)[1]
-                elif token.startswith("--user-agent="):
-                    opts["user_agent"] = token.split("=", 1)[1]
-        except Exception:
-            pass
+        opts.update(_parse_custom_args(custom_args))
 
     return opts
 
 
-def _tag_media_file(file_path: str, info: dict) -> None:
+def _tag_media_file(file_path: str, info: dict, *, custom_title: str = "") -> None:
     """
     Ensure ID3v2.3 (MP3) or MP4 (M4A) metadata and album cover artwork
     are permanently embedded so Windows Media Player, Windows Explorer,
@@ -466,16 +556,20 @@ def _tag_media_file(file_path: str, info: dict) -> None:
         except Exception:
             pass
 
-    # Clean up stray thumbnail image files matching the file stem
-    try:
-        parent = p.parent
-        stem = p.stem
-        for img_ext in (".jpg", ".jpeg", ".png", ".webp"):
-            stray = parent / f"{stem}{img_ext}"
-            if stray.exists():
-                stray.unlink(missing_ok=True)
-    except Exception:
-        pass
+    # Clean up stray thumbnail image files matching the file stem.
+    # Skip when a custom title was specified and only remove files created/modified
+    # within the last 5 minutes so unrelated user files are never deleted.
+    if not custom_title:
+        try:
+            parent = p.parent
+            stem = p.stem
+            now = time.time()
+            for img_ext in (".jpg", ".jpeg", ".png", ".webp"):
+                stray = parent / f"{stem}{img_ext}"
+                if stray.exists() and (now - stray.stat().st_mtime) <= 300:
+                    stray.unlink(missing_ok=True)
+        except Exception:
+            pass
 
 
 
@@ -483,18 +577,71 @@ def _tag_media_file(file_path: str, info: dict) -> None:
 # Downloader class
 # ---------------------------------------------------------------------------
 
+from dataclasses import dataclass, field
+
 ProgressCallback = Callable[[str, dict], None]   # (card_id, progress_data)
 DoneCallback     = Callable[[str, str], None]    # (card_id, final_file_or_dir)
-ErrorCallback    = Callable[[str, str], None]     # (card_id, error_message)
+ErrorCallback    = Callable[[str, str], None]    # (card_id, error_message)
+PausedCallback   = Callable[[str], None]         # (card_id,)
+
+
+class _PausedByUser(Exception):
+    """Internal sentinel exception raised when the user pauses a download."""
+
+
+@dataclass
+class _Job:
+    future: Future | None = None
+    paused: threading.Event = field(default_factory=threading.Event)
+    cancelled: threading.Event = field(default_factory=threading.Event)
+    last_filename: str = ""
+
+
+def _cleanup_temp_files(filename: str) -> None:
+    """Delete .part / .ytdl / .temp files associated with *filename*."""
+    if not filename:
+        return
+    p = Path(filename)
+    candidates = {p}
+    # Handle cases where filename already ends in .part or .ytdl or doesn't
+    name = p.name
+    for suffix in (".part", ".ytdl", ".temp"):
+        if name.endswith(suffix):
+            base = p.with_name(name[: -len(suffix)])
+            candidates.add(base)
+        else:
+            candidates.add(p.with_name(name + suffix))
+    for c in candidates:
+        if c.name.endswith((".part", ".ytdl", ".temp")):
+            try:
+                c.unlink(missing_ok=True)
+            except Exception:
+                pass
+        # Also remove any "<stem>*.part" / "<stem>*.ytdl" fragments (e.g. .f137.mp4.part)
+        try:
+            stem = c.stem.split(".")[0]
+            if stem and c.parent.exists():
+                import glob
+                for pat in (f"{glob.escape(stem)}*.part", f"{glob.escape(stem)}*.ytdl", f"{glob.escape(stem)}*.temp"):
+                    for m in glob.glob(str(c.parent / pat)):
+                        try:
+                            Path(m).unlink(missing_ok=True)
+                        except Exception:
+                            pass
+        except Exception:
+            pass
 
 
 class Downloader:
-    """Manages a pool of download threads with active cancellation support."""
+    """Manages a pool of download threads with cooperative pause and cancellation."""
+
+    _POOL_MAX = 5
 
     def __init__(self, max_workers: int = 3):
-        self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="dl")
-        self._futures: dict[str, Future] = {}
-        self._cancelled: set[str] = set()
+        self._max_workers = max(1, min(self._POOL_MAX, int(max_workers)))
+        self._executor = ThreadPoolExecutor(max_workers=self._POOL_MAX, thread_name_prefix="dl")
+        self._semaphore = threading.Semaphore(self._max_workers)
+        self._jobs: dict[str, _Job] = {}
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------
@@ -513,76 +660,364 @@ class Downloader:
         hw_accel: str = "auto",
         custom_args: str = "",
         custom_title: str = "",
+        paused_callback: PausedCallback | None = None,
+        write_subtitles: bool = False,
+        subtitle_langs: str = "en",
+        embed_subtitles: bool = True,
+        auto_subtitles: bool = False,
+        sponsorblock: str = "off",
+        cookies_from_browser: str = "",
     ) -> Future:
         with self._lock:
-            self._cancelled.discard(card_id)
+            job = _Job()
+            job.paused.clear()
+            job.cancelled.clear()
+            self._jobs[card_id] = job
         future = self._executor.submit(
             self._run,
-            card_id, url, quality, video_format, output_dir,
+            card_id, job, url, quality, video_format, output_dir,
             progress_callback, done_callback, error_callback, ffmpeg_path,
-            add_metadata, hw_accel, custom_args, custom_title,
+            add_metadata, hw_accel, custom_args, custom_title, paused_callback,
+            write_subtitles, subtitle_langs, embed_subtitles, auto_subtitles,
+            sponsorblock, cookies_from_browser,
         )
         with self._lock:
-            self._futures[card_id] = future
+            if self._jobs.get(card_id) is job:
+                job.future = future
         return future
 
-    def cancel(self, card_id: str) -> None:
+    def pause(self, card_id: str) -> None:
+        """Pause a running or queued download, preserving partial (.part) files."""
         with self._lock:
-            self._cancelled.add(card_id)
-            f = self._futures.get(card_id)
+            job = self._jobs.get(card_id)
+            if job is None:
+                return
+            job.paused.set()
+            f = job.future
+        if f and not f.running():
+            f.cancel()
+
+    def cancel(self, card_id: str) -> None:
+        """Abort a download and delete its temporary (.part/.ytdl) files."""
+        last_file = ""
+        with self._lock:
+            job = self._jobs.get(card_id)
+            if job is None:
+                return
+            job.cancelled.set()
+            last_file = job.last_filename
+            f = job.future
         if f:
             f.cancel()
+        if last_file:
+            _cleanup_temp_files(last_file)
 
     def is_cancelled(self, card_id: str) -> bool:
         with self._lock:
-            return card_id in self._cancelled
+            job = self._jobs.get(card_id)
+            return bool(job and job.cancelled.is_set())
+
+    def is_paused(self, card_id: str) -> bool:
+        with self._lock:
+            job = self._jobs.get(card_id)
+            return bool(job and job.paused.is_set())
 
     def update_workers(self, max_workers: int) -> None:
-        self._executor.shutdown(wait=False)
-        self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="dl")
+        self._max_workers = max(1, min(self._POOL_MAX, int(max_workers)))
+        with self._lock:
+            self._semaphore = threading.Semaphore(self._max_workers)
 
     def shutdown(self) -> None:
         with self._lock:
-            self._cancelled.update(self._futures.keys())
+            for job in self._jobs.values():
+                job.cancelled.set()
         self._executor.shutdown(wait=False, cancel_futures=True)
 
     # ------------------------------------------------------------------
+    def _build_cli_cmd(
+        self,
+        bin_path: Path,
+        url: str,
+        quality: str,
+        video_format: str,
+        output_dir: str,
+        ffmpeg_path: str,
+        add_metadata: bool,
+        hw_accel: str,
+        custom_args: str,
+        custom_title: str,
+        write_subtitles: bool,
+        subtitle_langs: str,
+        embed_subtitles: bool,
+        auto_subtitles: bool,
+        sponsorblock: str,
+        cookies_from_browser: str,
+    ) -> list[str]:
+        is_audio = quality in AUDIO_QUALITIES or video_format.upper() in ("MP3", "M4A", "WAV", "FLAC", "OPUS", "OGG")
+        fmt = "bestaudio/best" if (is_audio and quality not in AUDIO_QUALITIES) else _QUALITY_FMT.get(quality, "bestvideo+bestaudio/best")
+        safe_title = sanitize_filename(custom_title) if custom_title else ""
+        out_tmpl = f"{safe_title}.%(ext)s" if safe_title else "%(title).120s [%(id)s].%(ext)s"
+        cmd = [
+            str(bin_path),
+            "--newline",
+            "--no-playlist",
+            "--no-overwrites",
+            "--continue",
+            "--windows-filenames",
+            "--progress-template",
+            "download:KLIPWERK_PROG:%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.filename)s",
+            "--print",
+            "after_move:KLIPWERK_FINAL:%(filepath)s",
+            "-f", fmt,
+            "-o", str(Path(output_dir) / out_tmpl),
+        ]
+        if ffmpeg_path:
+            cmd += ["--ffmpeg-location", ffmpeg_path]
+        if is_audio:
+            codec_map = {
+                "MP3 Audio": ("mp3", "320"),
+                "M4A Audio": ("m4a", "0"),
+                "WAV Audio": ("wav", "0"),
+                "FLAC Audio": ("flac", "0"),
+                "Opus Audio": ("opus", "0"),
+                "mp3": ("mp3", "320"),
+                "m4a": ("m4a", "0"),
+                "wav": ("wav", "0"),
+                "flac": ("flac", "0"),
+                "opus": ("opus", "0"),
+                "ogg": ("vorbis", "0"),
+            }
+            c_info = codec_map.get(quality) or codec_map.get(video_format.lower())
+            if c_info:
+                cmd += ["-x", "--audio-format", c_info[0], "--audio-quality", c_info[1]]
+            if add_metadata:
+                cmd += ["--embed-metadata", "--embed-thumbnail"]
+        else:
+            ext = video_format.lower()
+            if ext and ext != "best":
+                cmd += ["--merge-output-format", ext]
+                if video_format.upper() != "MP4":
+                    cmd += ["--recode-video", ext]
+            if add_metadata:
+                cmd += ["--embed-metadata"]
+            if hw_accel in ("cuda", "qsv", "amf"):
+                vcodec = {"cuda": "h264_nvenc", "qsv": "h264_qsv", "amf": "h264_amf"}[hw_accel]
+                cmd += ["--postprocessor-args", f"ffmpeg:-vcodec {vcodec}"]
+        if write_subtitles:
+            langs = ",".join(l.strip() for l in (subtitle_langs or "en").split(",") if l.strip()) or "en"
+            cmd += ["--write-subs", "--sub-langs", langs, "--sub-format", "srt/best"]
+            if auto_subtitles:
+                cmd += ["--write-auto-subs"]
+            if embed_subtitles and not is_audio:
+                cmd += ["--embed-subs"]
+        if sponsorblock == "mark":
+            cmd += ["--sponsorblock-mark", "sponsor,selfpromo,interaction,intro,outro"]
+        elif sponsorblock == "remove":
+            cmd += ["--sponsorblock-remove", "sponsor,selfpromo,interaction,intro,outro"]
+        if cookies_from_browser:
+            cmd += ["--cookies-from-browser", cookies_from_browser]
+        parsed = _parse_custom_args(custom_args)
+        if parsed.get("proxy"):
+            cmd += ["--proxy", parsed["proxy"]]
+        if parsed.get("cookiefile"):
+            cmd += ["--cookies", parsed["cookiefile"]]
+        if parsed.get("user_agent"):
+            cmd += ["--user-agent", parsed["user_agent"]]
+        if parsed.get("nocheckcertificate"):
+            cmd += ["--no-check-certificate"]
+        cmd.append(url)
+        return cmd
+
+    def _run_binary(
+        self,
+        bin_path: Path,
+        card_id: str,
+        job: _Job,
+        url: str,
+        quality: str,
+        video_format: str,
+        output_dir: str,
+        progress_cb: ProgressCallback,
+        done_cb: DoneCallback,
+        error_cb: ErrorCallback,
+        ffmpeg_path: str,
+        add_metadata: bool,
+        hw_accel: str,
+        custom_args: str,
+        custom_title: str,
+        paused_cb: PausedCallback | None,
+        write_subtitles: bool,
+        subtitle_langs: str,
+        embed_subtitles: bool,
+        auto_subtitles: bool,
+        sponsorblock: str,
+        cookies_from_browser: str,
+    ) -> None:
+        cmd = self._build_cli_cmd(
+            bin_path, url, quality, video_format, output_dir,
+            ffmpeg_path, add_metadata, hw_accel, custom_args, custom_title,
+            write_subtitles, subtitle_langs, embed_subtitles, auto_subtitles,
+            sponsorblock, cookies_from_browser,
+        )
+        cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=cflags,
+        )
+        final_path = ""
+        last_file = ""
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                if job.cancelled.is_set():
+                    proc.terminate()
+                    _cleanup_temp_files(last_file)
+                    return
+                if job.paused.is_set():
+                    proc.terminate()
+                    if paused_cb:
+                        paused_cb(card_id)
+                    return
+                s = line.strip()
+                if s.startswith("KLIPWERK_PROG:"):
+                    parts = s[len("KLIPWERK_PROG:"):].split("|", 5)
+                    if len(parts) == 6:
+                        def _num(v: str) -> float:
+                            try:
+                                return 0.0 if v in ("", "NA", "None") else float(v)
+                            except ValueError:
+                                return 0.0
+                        fn = "" if parts[5] in ("NA", "None") else parts[5]
+                        if fn:
+                            last_file = fn
+                            job.last_filename = fn
+                        progress_cb(card_id, {
+                            "status": "downloading",
+                            "downloaded_bytes": _num(parts[0]),
+                            "total_bytes": _num(parts[1]),
+                            "total_bytes_estimate": _num(parts[2]),
+                            "speed": _num(parts[3]),
+                            "eta": _num(parts[4]),
+                            "filename": fn,
+                        })
+                elif s.startswith("KLIPWERK_FINAL:"):
+                    final_path = s[len("KLIPWERK_FINAL:"):].strip()
+                    job.last_filename = final_path
+            rc = proc.wait()
+            if job.cancelled.is_set():
+                _cleanup_temp_files(final_path or last_file)
+                return
+            if job.paused.is_set():
+                if paused_cb:
+                    paused_cb(card_id)
+                return
+            if rc != 0:
+                err_text = (proc.stderr.read() if proc.stderr else "").strip()
+                error_cb(card_id, friendly_error(err_text or f"yt-dlp exited with code {rc}"))
+                return
+            done_cb(card_id, final_path or last_file or output_dir)
+        except Exception as exc:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+            if job.cancelled.is_set():
+                _cleanup_temp_files(last_file)
+                return
+            if job.paused.is_set():
+                if paused_cb:
+                    paused_cb(card_id)
+                return
+            error_cb(card_id, friendly_error(str(exc)))
+
     def _run(
         self,
-        card_id, url, quality, video_format, output_dir,
-        progress_cb, done_cb, error_cb, ffmpeg_path,
+        card_id: str,
+        job: _Job,
+        url: str,
+        quality: str,
+        video_format: str,
+        output_dir: str,
+        progress_cb: ProgressCallback,
+        done_cb: DoneCallback,
+        error_cb: ErrorCallback,
+        ffmpeg_path: str,
         add_metadata: bool = True,
         hw_accel: str = "auto",
         custom_args: str = "",
         custom_title: str = "",
+        paused_cb: PausedCallback | None = None,
+        write_subtitles: bool = False,
+        subtitle_langs: str = "en",
+        embed_subtitles: bool = True,
+        auto_subtitles: bool = False,
+        sponsorblock: str = "off",
+        cookies_from_browser: str = "",
     ) -> None:
         import glob
         last_filename: list[str] = [""]
         final_filepath: list[str] = [""]
 
         def hook(d: dict) -> None:
-            if self.is_cancelled(card_id):
+            if job.cancelled.is_set():
                 if HAS_YT_DLP and hasattr(yt_dlp.utils, "DownloadCancelled"):
                     raise yt_dlp.utils.DownloadCancelled("Download cancelled by user")
                 raise RuntimeError("Download cancelled by user")
-            if "filename" in d:
+            if job.paused.is_set():
+                raise _PausedByUser("Download paused by user")
+            if "filename" in d and d["filename"]:
                 last_filename[0] = d["filename"]
+                job.last_filename = d["filename"]
             progress_cb(card_id, d)
 
         def post_hook(filepath: str) -> None:
-            if self.is_cancelled(card_id):
+            if job.cancelled.is_set():
                 if HAS_YT_DLP and hasattr(yt_dlp.utils, "DownloadCancelled"):
                     raise yt_dlp.utils.DownloadCancelled("Download cancelled by user")
                 raise RuntimeError("Download cancelled by user")
+            if job.paused.is_set():
+                raise _PausedByUser("Download paused by user")
             final_filepath[0] = filepath
+            job.last_filename = filepath
 
+        with self._lock:
+            sem = self._semaphore
+        sem.acquire()
         try:
-            if self.is_cancelled(card_id):
+            if job.cancelled.is_set():
                 return
+            if job.paused.is_set():
+                if paused_cb:
+                    paused_cb(card_id)
+                return
+
+            # In frozen builds, prefer the self-updated standalone binary when present.
+            if getattr(sys, "frozen", False):
+                bin_path = find_ytdlp_binary()
+                if bin_path is not None:
+                    self._run_binary(
+                        bin_path, card_id, job, url, quality, video_format, output_dir,
+                        progress_cb, done_cb, error_cb, ffmpeg_path, add_metadata,
+                        hw_accel, custom_args, custom_title, paused_cb,
+                        write_subtitles, subtitle_langs, embed_subtitles,
+                        auto_subtitles, sponsorblock, cookies_from_browser,
+                    )
+                    return
 
             opts = _build_opts(
                 quality, video_format, output_dir, hook, post_hook,
-                ffmpeg_path, add_metadata, hw_accel, custom_args, custom_title
+                ffmpeg_path, add_metadata, hw_accel, custom_args, custom_title,
+                write_subtitles=write_subtitles,
+                subtitle_langs=subtitle_langs,
+                embed_subtitles=embed_subtitles,
+                auto_subtitles=auto_subtitles,
+                sponsorblock=sponsorblock,
+                cookies_from_browser=cookies_from_browser,
             )
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=True)
@@ -591,7 +1026,12 @@ class Downloader:
                 elif "entries" in info and info["entries"]:
                     info = info["entries"][0] or {}
 
-            if self.is_cancelled(card_id):
+            if job.cancelled.is_set():
+                _cleanup_temp_files(final_filepath[0] or last_filename[0])
+                return
+            if job.paused.is_set():
+                if paused_cb:
+                    paused_cb(card_id)
                 return
 
             resolved = final_filepath[0] or last_filename[0]
@@ -604,20 +1044,29 @@ class Downloader:
                     if valid:
                         resolved = str(valid[-1])
 
-            if resolved and add_metadata and not self.is_cancelled(card_id):
-                _tag_media_file(resolved, info)
+            if resolved and add_metadata and not job.cancelled.is_set() and not job.paused.is_set():
+                _tag_media_file(resolved, info, custom_title=custom_title)
 
-            if not self.is_cancelled(card_id):
+            if not job.cancelled.is_set() and not job.paused.is_set():
                 done_cb(card_id, resolved or output_dir)
+        except _PausedByUser:
+            if paused_cb:
+                paused_cb(card_id)
         except Exception as exc:
-            if self.is_cancelled(card_id):
+            if job.cancelled.is_set():
+                _cleanup_temp_files(job.last_filename or last_filename[0])
+                return
+            if job.paused.is_set():
+                if paused_cb:
+                    paused_cb(card_id)
                 return
             if HAS_YT_DLP and isinstance(exc, getattr(yt_dlp.utils, "DownloadCancelled", ())) or "cancelled" in str(exc).lower():
                 return
-            error_cb(card_id, str(exc)[:200])
+            error_cb(card_id, friendly_error(str(exc)))
         finally:
+            sem.release()
             with self._lock:
-                self._cancelled.discard(card_id)
-                self._futures.pop(card_id, None)
+                if self._jobs.get(card_id) is job:
+                    self._jobs.pop(card_id, None)
 
 

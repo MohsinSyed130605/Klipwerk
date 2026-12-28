@@ -41,6 +41,7 @@ class UrlInputPanel(ctk.CTkFrame):
         on_batch_click=None,
         on_start_all=None,
         on_pause_all=None,
+        on_resume_all=None,
         on_clear_done=None,
         on_format_changed=None,
         **kwargs,
@@ -56,8 +57,10 @@ class UrlInputPanel(ctk.CTkFrame):
         self._on_batch_click = on_batch_click
         self._on_start_all = on_start_all
         self._on_pause_all = on_pause_all
+        self._on_resume_all = on_resume_all
         self._on_clear_done = on_clear_done
         self._on_format_changed = on_format_changed
+        self._pause_mode_is_resume = False
 
         self._notify_job = None
         self._selected_format = "1080p · mp4"
@@ -317,8 +320,28 @@ class UrlInputPanel(ctk.CTkFrame):
         if self._on_start_all:
             self._on_start_all()
 
+    def set_pause_mode(self, show_resume: bool) -> None:
+        if show_resume == self._pause_mode_is_resume:
+            return
+        self._pause_mode_is_resume = show_resume
+        if show_resume:
+            self._pause_btn.configure(
+                text=" Resume all",
+                image=get_icon("play", size=16, color=STATUS_ACTIVE),
+                text_color=STATUS_ACTIVE,
+            )
+        else:
+            self._pause_btn.configure(
+                text=" Pause",
+                image=get_icon("pause", size=16, color=TEXT_MUTED),
+                text_color=TEXT_MUTED,
+            )
+
     def _handle_pause_all(self) -> None:
-        if self._on_pause_all:
+        if self._pause_mode_is_resume:
+            if self._on_resume_all:
+                self._on_resume_all()
+        elif self._on_pause_all:
             self._on_pause_all()
 
     def _handle_clear_done(self) -> None:

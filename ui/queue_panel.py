@@ -21,7 +21,7 @@ class QueuePanel(ctk.CTkFrame):
     Queue container hosting rich Vividl DownloadCard items.
     """
 
-    def __init__(self, parent, *, on_download, on_remove, on_cancel=None, **kwargs):
+    def __init__(self, parent, *, on_download, on_remove, on_cancel=None, on_pause=None, **kwargs):
         super().__init__(
             parent,
             corner_radius=0,
@@ -32,6 +32,7 @@ class QueuePanel(ctk.CTkFrame):
         self._on_download = on_download
         self._on_remove_ext = on_remove
         self._on_cancel_ext = on_cancel
+        self._on_pause_ext = on_pause
         self._cards: dict[str, DownloadCard] = {}
         self._active_filter = "all"
 
@@ -104,6 +105,8 @@ class QueuePanel(ctk.CTkFrame):
         update_queue,
         quality: str | None = None,
         video_format: str | None = None,
+        custom_title: str = "",
+        initial_status: str = "queued",
     ) -> DownloadCard:
         """Create and display a new Vividl-style DownloadCard."""
         if self._empty_lbl.winfo_ismapped():
@@ -119,9 +122,17 @@ class QueuePanel(ctk.CTkFrame):
             on_download=self._on_download,
             on_remove=self._remove_card,
             on_cancel=self._on_cancel_ext,
+            on_pause=self._on_pause_ext,
         )
         if quality and video_format:
             card.set_format(quality, video_format)
+        if custom_title:
+            card._custom_title = custom_title
+            card._video_title = custom_title
+            disp = custom_title[:50] + "…" if len(custom_title) > 52 else custom_title
+            card._title_lbl.configure(text=disp)
+        if initial_status == "paused":
+            card.update_paused()
 
         self._cards[card_id] = card
         self._repack()
@@ -175,6 +186,10 @@ class QueuePanel(ctk.CTkFrame):
         if card_id in self._cards:
             self._cards[card_id].update_progress(data)
 
+    def update_paused(self, card_id: str) -> None:
+        if card_id in self._cards:
+            self._cards[card_id].update_paused()
+
     def update_done(self, card_id: str, output_path: str = "") -> None:
         if card_id in self._cards:
             self._cards[card_id].update_done(output_path)
@@ -218,6 +233,11 @@ class QueuePanel(ctk.CTkFrame):
     def has_url(self, url: str) -> bool:
         target = self._normalize_url(url)
         return any(self._normalize_url(c.url) == target for c in self._cards.values())
+
+    def resume_all(self) -> None:
+        for card in list(self._cards.values()):
+            if card.status == "paused":
+                card.resume_download()
 
     def _download_all(self) -> None:
         for card in list(self._cards.values()):
