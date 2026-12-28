@@ -60,3 +60,15 @@
    chmod +x Klipwerk-*.AppImage
    ./Klipwerk-*.AppImage
    ```
+
+---
+
+## 💻 Run from Source
+
+**Requirements:** Python 3.10+
+
+```bash
+git clone https://github.com/MohsinSyed130605/Klipwerk.git
+cd Klipwerk
+pip install -r requirements.txt
+```
