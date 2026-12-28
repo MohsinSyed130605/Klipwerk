@@ -2,26 +2,33 @@
 
 from __future__ import annotations
 
+import os
 import queue
+import subprocess
 import sys
 from pathlib import Path
 
 import customtkinter as ctk
 
+import core.history as history_module
 import core.settings as settings_module
-from core.downloader import Downloader, fetch_info
+from core.downloader import Downloader, fetch_info, find_existing_download
 from core.clipboard_watcher import ClipboardWatcher
 from core.updater import check_update_async, update_ytdlp_async, get_installed_version, _IS_FROZEN
 from ui.sidebar import Sidebar
 from ui.url_input import UrlInputPanel
 from ui.queue_panel import QueuePanel
+from ui.history_panel import HistoryPanel
 from ui.settings_panel import SettingsPanel
 from ui.batch_dialog import BatchDialog
+from ui.playlist_dialog import PlaylistDialog
 from ui.toast import Toast
 from ui.theme import (
     BG_CANVAS,
     BG_SIDEBAR,
+    BG_STATUS_BAR,
     BORDER_COLOR,
+    BORDER_SUBTLE,
     ACCENT_PRIMARY,
     TEXT_MUTED,
     FONT_UI,
@@ -58,8 +65,13 @@ class KlipwerkApp(ctk.CTk):
 
         self._update_q: queue.Queue = queue.Queue()
         self._downloader = Downloader(max_workers=self.settings.get("max_concurrent", 3))
+        self._default_quality = self.settings.get("default_quality", "Best (auto)")
+        self._default_format = self.settings.get("default_format", "MP4")
+        self._history_records: list[dict] = history_module.load_history()
+        self._queue_save_job = None
 
         self._build_layout()
+        self._restore_queue_if_enabled()
         self.bind("<Control-v>", self._on_global_paste)
 
         self._clip_watcher = ClipboardWatcher(self._on_clipboard_url)
@@ -132,7 +144,6 @@ class KlipwerkApp(ctk.CTk):
             self,
             on_nav=self._switch_view,
             settings=self.settings,
-            on_theme_toggle=self._toggle_theme,
             on_update_click=self._on_update_click,
         )
         self._sidebar.grid(row=0, column=0, sticky="nsew")
@@ -150,6 +161,7 @@ class KlipwerkApp(ctk.CTk):
             on_batch_click=self._open_batch_dialog,
             on_start_all=self._on_toolbar_start_all,
             on_pause_all=self._on_toolbar_pause_all,
+            on_resume_all=self._on_toolbar_resume_all,
             on_clear_done=self._on_toolbar_clear_done,
             on_format_changed=self._on_toolbar_format_changed,
         )
@@ -161,8 +173,18 @@ class KlipwerkApp(ctk.CTk):
             on_download=self._start_download,
             on_remove=self._remove_card,
             on_cancel=self._cancel_download,
+            on_pause=self._pause_download,
         )
         self._queue_panel.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 16))
+
+        # History panel – rendered in the same container, hidden initially
+        self._history_panel = HistoryPanel(
+            self._content,
+            on_open_file=self._open_file,
+            on_open_folder=self._reveal_path,
+            on_redownload=self._redownload_from_history,
+            on_clear=self._clear_history,
+        )
 
         # Settings panel – rendered in the same container, hidden initially
         self._settings_panel = SettingsPanel(
@@ -178,9 +200,9 @@ class KlipwerkApp(ctk.CTk):
             self,
             height=26,
             corner_radius=0,
-            fg_color="#17191C",
+            fg_color=BG_STATUS_BAR,
             border_width=1,
-            border_color="#23262A",
+            border_color=BORDER_SUBTLE,
         )
         self._status_bar.grid(row=1, column=0, columnspan=2, sticky="ew")
         self._status_bar.grid_propagate(False)
@@ -252,12 +274,17 @@ class KlipwerkApp(ctk.CTk):
                 )
             self._sb_mid.configure(text=self._format_output_path())
 
+            if hasattr(self._url_input, "set_pause_mode"):
+                paused_c = sum(1 for c in cards if c.status == "paused")
+                self._url_input.set_pause_mode(active_count == 0 and paused_c > 0)
+
             if hasattr(self._sidebar, "update_counts"):
                 failed_c = sum(1 for c in cards if c.status == "error")
                 queue_c = len(cards) - failed_c
                 self._sidebar.update_counts(
                     queue_count=queue_c,
                     failed_count=failed_c,
+                    history_count=len(self._history_records),
                 )
         except Exception:
             pass
@@ -277,15 +304,28 @@ class KlipwerkApp(ctk.CTk):
             if self._current_view != "downloads":
                 self._current_view = "downloads"
                 self._settings_panel.grid_remove()
+                self._history_panel.grid_remove()
                 self._url_input.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 6))
                 self._queue_panel.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 16))
             self._queue_panel.set_filter(filter_key)
+        elif view == "history":
+            if self._current_view == "history":
+                return
+            self._current_view = "history"
+            self._url_input.grid_remove()
+            self._queue_panel.grid_remove()
+            self._settings_panel.grid_remove()
+            self._history_panel.set_records(self._history_records)
+            self._history_panel.grid(
+                row=0, column=0, rowspan=2, sticky="nsew", padx=16, pady=16
+            )
         elif view == "settings":
             if self._current_view == "settings":
                 return
             self._current_view = "settings"
             self._url_input.grid_remove()
             self._queue_panel.grid_remove()
+            self._history_panel.grid_remove()
             self._settings_panel.grid(
                 row=0, column=0, rowspan=2, sticky="nsew", padx=16, pady=16
             )
@@ -300,8 +340,11 @@ class KlipwerkApp(ctk.CTk):
     def _on_toolbar_pause_all(self) -> None:
         for card in self._queue_panel.cards:
             if card.status in ("downloading", "converting", "fetching", "active"):
-                self._downloader.cancel(card.card_id)
-                card.stop_download()
+                self._downloader.pause(card.card_id)
+                card.update_paused()
+
+    def _on_toolbar_resume_all(self) -> None:
+        self._queue_panel.resume_all()
 
     def _on_toolbar_clear_done(self) -> None:
         self._queue_panel._clear_completed()
@@ -339,10 +382,124 @@ class KlipwerkApp(ctk.CTk):
         set_base_font_size(self.settings.get("font_size", 12))
         self.configure(fg_color=BG_CANVAS)
 
-    def _toggle_theme(self) -> None:
-        ctk.set_appearance_mode("dark")
-        self.configure(fg_color=BG_CANVAS)
-        self._sidebar.update_theme_icon("dark")
+    # ------------------------------------------------------------------
+    # History & Queue Persistence helpers
+    # ------------------------------------------------------------------
+
+    def _schedule_queue_save(self) -> None:
+        try:
+            if self._queue_save_job is not None:
+                self.after_cancel(self._queue_save_job)
+        except Exception:
+            pass
+        try:
+            self._queue_save_job = self.after(500, self._persist_queue_now)
+        except Exception:
+            pass
+
+    def _persist_queue_now(self) -> None:
+        self._queue_save_job = None
+        try:
+            items = []
+            for c in self._queue_panel.cards:
+                if c.status == "done":
+                    continue
+                items.append({
+                    "url": c.url,
+                    "quality": c.quality,
+                    "format": c.video_format,
+                    "custom_title": getattr(c, "_custom_title", ""),
+                    "status": "paused" if c.status in ("downloading", "converting", "fetching", "active", "paused") else "queued",
+                })
+            history_module.save_queue(items)
+        except Exception:
+            pass
+
+    def _restore_queue_if_enabled(self) -> None:
+        if not self.settings.get("restore_queue", True):
+            return
+        try:
+            items = history_module.load_queue()
+            for item in items:
+                url = str(item.get("url", "")).strip()
+                if not url:
+                    continue
+                self._queue_panel.add_card(
+                    url,
+                    self.settings,
+                    self._update_q,
+                    quality=item.get("quality") or self._default_quality,
+                    video_format=item.get("format") or self._default_format,
+                    custom_title=item.get("custom_title", ""),
+                    initial_status="paused" if item.get("status") == "paused" else "queued",
+                )
+        except Exception:
+            pass
+
+    def _open_file(self, filepath: str) -> None:
+        if not filepath:
+            return
+        p = Path(filepath)
+        if not p.exists():
+            Toast(self, "File Missing", "File no longer exists on disk", "⚠")
+            return
+        try:
+            if os.name == "nt":
+                os.startfile(str(p.resolve()))
+            else:
+                subprocess.Popen(["xdg-open", str(p.resolve())])
+        except Exception:
+            pass
+
+    def _reveal_path(self, filepath: str) -> None:
+        default_dir = self.settings.get("output_dir", str(Path.home() / "Downloads"))
+        p = Path(filepath) if filepath else None
+        if p and p.exists() and p.is_file():
+            if os.name == "nt":
+                try:
+                    cmd = f'explorer.exe /select,"{str(p.resolve())}"'
+                    cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                    subprocess.Popen(cmd, creationflags=cflags)
+                    return
+                except Exception:
+                    pass
+            folder = p.parent
+        elif p and p.exists() and p.is_dir():
+            folder = p
+        elif p and p.parent.exists():
+            folder = p.parent
+        else:
+            folder = Path(default_dir) if Path(default_dir).exists() else Path.home()
+        try:
+            if os.name == "nt":
+                os.startfile(str(folder.resolve()))
+            else:
+                subprocess.Popen(["xdg-open", str(folder.resolve())])
+        except Exception:
+            pass
+
+    def _redownload_from_history(self, rec: dict) -> None:
+        url = str(rec.get("url", "")).strip()
+        if not url:
+            return
+        self._switch_view("queue")
+        self._sidebar.set_active("queue")
+        self._queue_panel.add_card(
+            url,
+            self.settings,
+            self._update_q,
+            quality=rec.get("quality") or self._default_quality,
+            video_format=rec.get("format") or self._default_format,
+        )
+        self._schedule_queue_save()
+        Toast(self, "Added to Queue", f"Re-queued: {str(rec.get('title', url))[:35]}", "ℹ")
+
+    def _clear_history(self) -> None:
+        history_module.clear_history()
+        self._history_records = []
+        self._history_panel.set_records([])
+        self._update_status_bar()
+        Toast(self, "History Cleared", "Download history has been cleared", "ℹ")
 
     # ------------------------------------------------------------------
     # URL / Download flow
@@ -355,12 +512,22 @@ class KlipwerkApp(ctk.CTk):
         self, urls: list[str], quality: str, video_format: str, auto_start: bool
     ) -> None:
         added_cards = []
+        output_dir = self.settings.get("output_dir", str(Path.home() / "Downloads"))
+        allow_dups = self.settings.get("allow_duplicates", False)
         for url in urls:
             url = url.strip()
             if not url:
                 continue
-            if not self.settings.get("allow_duplicates", False) and self._queue_panel.has_url(url):
+            if not allow_dups and self._queue_panel.has_url(url):
                 continue
+            if not allow_dups:
+                if history_module.has_url(url):
+                    Toast(self, "Already Downloaded", f"Already in history: {url[:35]}", "ℹ")
+                    continue
+                existing = find_existing_download(output_dir, url)
+                if existing:
+                    Toast(self, "Already Downloaded", f"Already downloaded: {existing.name[:35]}", "ℹ")
+                    continue
             card = self._queue_panel.add_card(
                 url,
                 self.settings,
@@ -371,6 +538,7 @@ class KlipwerkApp(ctk.CTk):
             added_cards.append(card)
 
         if added_cards:
+            self._schedule_queue_save()
             Toast(self, "Batch Added", f"Added {len(added_cards)} link(s) to queue", "📑")
             if auto_start:
                 def _start_all():
@@ -381,32 +549,53 @@ class KlipwerkApp(ctk.CTk):
             Toast(self, "No Links Added", "All entered URLs are duplicates or empty", "ℹ")
 
     def _on_add_urls(self, urls: list[str]) -> None:
+        output_dir = self.settings.get("output_dir", str(Path.home() / "Downloads"))
+        allow_dups = self.settings.get("allow_duplicates", False)
         for url in urls:
             url = url.strip()
             if not url:
                 continue
-            if not self.settings.get("allow_duplicates", False) and self._queue_panel.has_url(url):
+            if not allow_dups and self._queue_panel.has_url(url):
                 Toast(self, "Duplicate Skipped", f"Already in queue: {url[:35]}...", "ℹ")
                 continue
+            if not allow_dups:
+                if history_module.has_url(url):
+                    Toast(self, "Already Downloaded", f"Already in history: {url[:35]}", "ℹ")
+                    continue
+                existing = find_existing_download(output_dir, url)
+                if existing:
+                    Toast(self, "Already Downloaded", f"Already downloaded: {existing.name[:35]}", "ℹ")
+                    continue
 
             # Smart Playlist Extraction
             if "list=" in url:
                 Toast(self, "Unpacking Playlist", "Analyzing playlist items...", "📑")
                 import threading
-                def _unpack_worker(p_url=url):
+                cookies_browser = self.settings.get("cookies_from_browser", "")
+                c_args = self.settings.get("custom_args", "")
+                def _unpack_worker(p_url=url, cb=cookies_browser, ca=c_args):
                     try:
-                        p_info = fetch_info(p_url, is_playlist=True)
+                        p_info = fetch_info(
+                            p_url,
+                            is_playlist=True,
+                            cookies_from_browser=cb,
+                            custom_args=ca,
+                        )
                         entries = p_info.get("entries", []) if p_info else []
-                        entry_urls = []
+                        entry_items = []
                         for e in entries:
                             if isinstance(e, dict):
                                 e_url = e.get("url") or e.get("webpage_url")
                                 if e_url:
                                     if not e_url.startswith("http"):
                                         e_url = f"https://www.youtube.com/watch?v={e_url}"
-                                    entry_urls.append(e_url)
-                        if entry_urls:
-                            self._update_q.put(("playlist_unpacked", entry_urls, p_info.get("title", "Playlist")))
+                                    entry_items.append({
+                                        "url": e_url,
+                                        "title": e.get("title") or e_url,
+                                        "duration": e.get("duration"),
+                                    })
+                        if entry_items:
+                            self._update_q.put(("playlist_unpacked", entry_items, p_info.get("title", "Playlist")))
                             return
                     except Exception:
                         pass
@@ -422,6 +611,7 @@ class KlipwerkApp(ctk.CTk):
                     quality=getattr(self, "_default_quality", None),
                     video_format=getattr(self, "_default_format", None),
                 )
+                self._schedule_queue_save()
 
     def _on_global_paste(self, event) -> None:
         # If focus is on an Entry or Textbox widget, allow native paste
@@ -460,14 +650,28 @@ class KlipwerkApp(ctk.CTk):
             hw_accel=hw_accel,
             custom_args=custom_args,
             custom_title=custom_title,
+            paused_callback=lambda cid: self._update_q.put(("paused", cid)),
+            write_subtitles=self.settings.get("write_subtitles", False),
+            subtitle_langs=self.settings.get("subtitle_langs", "en"),
+            embed_subtitles=self.settings.get("embed_subtitles", True),
+            auto_subtitles=self.settings.get("auto_subtitles", False),
+            sponsorblock=self.settings.get("sponsorblock", "off"),
+            cookies_from_browser=self.settings.get("cookies_from_browser", ""),
         )
+        self._schedule_queue_save()
+
+    def _pause_download(self, card_id: str) -> None:
+        self._downloader.pause(card_id)
+        self._schedule_queue_save()
 
     def _cancel_download(self, card_id: str) -> None:
         self._downloader.cancel(card_id)
+        self._schedule_queue_save()
 
     def _remove_card(self, card_id: str) -> None:
         self._downloader.cancel(card_id)
         self._queue_panel.remove_card(card_id)
+        self._schedule_queue_save()
 
     # ------------------------------------------------------------------
     # Clipboard watcher callback (called from background thread)
@@ -504,19 +708,11 @@ class KlipwerkApp(ctk.CTk):
             font=ctk.CTkFont(family=FONT_UI, size=15, weight="bold"),
         ).pack(pady=(20, 8))
 
-        if _IS_FROZEN:
-            desc_text = (
-                f"Installed: {cur_ver}\nLatest: {latest_ver}\n\n"
-                "To get the latest engine updates, download the latest\n"
-                "Klipwerk release package from GitHub."
-            )
-            btn_text = "Get Update"
-        else:
-            desc_text = (
-                f"Installed: {cur_ver}\nLatest: {latest_ver}\n\n"
-                "Updating ensures the best compatibility with media sites."
-            )
-            btn_text = "Update Now"
+        desc_text = (
+            f"Installed: {cur_ver}\nLatest: {latest_ver}\n\n"
+            "Updating ensures the best compatibility with media sites."
+        )
+        btn_text = "Update Now"
 
         ctk.CTkLabel(
             top,
@@ -531,14 +727,10 @@ class KlipwerkApp(ctk.CTk):
 
         def _do_up():
             top.destroy()
-            if _IS_FROZEN:
-                import webbrowser
-                webbrowser.open("https://github.com/MohsinSyed130605/Klipwerk/releases")
-            else:
-                Toast(self, "Updating yt-dlp", "Upgrading in the background...", "⏳")
-                update_ytdlp_async(
-                    lambda ok, val: self._update_q.put(("yt_update_done", ok, val))
-                )
+            Toast(self, "Updating yt-dlp", "Upgrading in the background...", "⏳")
+            update_ytdlp_async(
+                lambda ok, val: self._update_q.put(("yt_update_done", ok, val))
+            )
 
         ctk.CTkButton(
             btn_box,
@@ -574,10 +766,6 @@ class KlipwerkApp(ctk.CTk):
 
         self._default_quality = new_settings.get("default_quality", "Best (auto)")
         self._default_format = new_settings.get("default_format", "MP4")
-
-        # Apply theme immediately
-        ctk.set_appearance_mode("dark")
-        self._sidebar.update_theme_icon("dark")
 
         # Apply font size immediately
         if "font_size" in new_settings:
@@ -615,16 +803,39 @@ class KlipwerkApp(ctk.CTk):
                         _, cid, data = msg
                         self._queue_panel.update_progress(cid, data)
 
+                    elif kind == "paused":
+                        _, cid = msg
+                        self._queue_panel.update_paused(cid)
+
                     elif kind == "done":
                         cid = msg[1]
                         out_path = msg[2] if len(msg) > 2 else ""
+                        card = self._queue_panel.get_card(cid)
                         self._queue_panel.update_done(cid, out_path)
                         title = self._queue_panel.get_card_title(cid)
+                        try:
+                            size_bytes = Path(out_path).stat().st_size if out_path and Path(out_path).is_file() else 0
+                        except Exception:
+                            size_bytes = 0
+                        if card is not None:
+                            rec = history_module.add_record({
+                                "url": card.url,
+                                "title": title,
+                                "filepath": out_path,
+                                "quality": card.quality,
+                                "format": card.video_format,
+                                "size_bytes": size_bytes,
+                            })
+                            self._history_records.insert(0, rec)
+                            if self._current_view == "history":
+                                self._history_panel.set_records(self._history_records)
+                        self._schedule_queue_save()
                         Toast(self, "Download Complete", f"{title[:40]} ready", "✅")
 
                     elif kind == "error":
                         _, cid, err = msg
                         self._queue_panel.update_error(cid, err)
+                        self._schedule_queue_save()
                         title = self._queue_panel.get_card_title(cid)
                         Toast(self, "Download Failed", f"{title[:30]}: {str(err)[:40]}", "⚠")
 
@@ -641,14 +852,41 @@ class KlipwerkApp(ctk.CTk):
                         self._handle_clipboard_url(url)
 
                     elif kind == "playlist_unpacked":
-                        _, entry_urls, pl_title = msg
-                        added_count = 0
-                        for u in entry_urls:
-                            if not self.settings.get("allow_duplicates", False) and self._queue_panel.has_url(u):
-                                continue
-                            self._queue_panel.add_card(u, self.settings, self._update_q)
-                            added_count += 1
-                        Toast(self, "Playlist Imported", f"Added {added_count} items from {pl_title[:25]}", "📑")
+                        _, entry_items, pl_title = msg
+                        def _add_playlist_urls(selected_urls: list[str], p_title=pl_title):
+                            output_dir = self.settings.get("output_dir", str(Path.home() / "Downloads"))
+                            allow_dups = self.settings.get("allow_duplicates", False)
+                            added_count = 0
+                            for u in selected_urls:
+                                if not allow_dups and self._queue_panel.has_url(u):
+                                    continue
+                                if not allow_dups and history_module.has_url(u):
+                                    Toast(self, "Already Downloaded", f"Already in history: {u[:35]}", "ℹ")
+                                    continue
+                                if not allow_dups and find_existing_download(output_dir, u):
+                                    Toast(self, "Already Downloaded", f"Already downloaded: {u[:35]}", "ℹ")
+                                    continue
+                                self._queue_panel.add_card(
+                                    u,
+                                    self.settings,
+                                    self._update_q,
+                                    quality=getattr(self, "_default_quality", None),
+                                    video_format=getattr(self, "_default_format", None),
+                                )
+                                added_count += 1
+                            if added_count:
+                                self._schedule_queue_save()
+                            Toast(self, "Playlist Imported", f"Added {added_count} items from {p_title[:25]}", "📑")
+
+                        if len(entry_items) < 2:
+                            _add_playlist_urls([e["url"] for e in entry_items if isinstance(e, dict) and e.get("url")])
+                        else:
+                            PlaylistDialog(
+                                self,
+                                playlist_title=pl_title,
+                                entries=entry_items,
+                                on_confirm=_add_playlist_urls,
+                            )
 
                     elif kind == "playlist_fallback":
                         _, p_url = msg
@@ -665,6 +903,8 @@ class KlipwerkApp(ctk.CTk):
                         _, ok, val = msg
                         if ok:
                             self._sidebar.hide_update_badge()
+                            ver = get_installed_version()
+                            self._sb_right.configure(text=f"yt-dlp {ver}" if ver else "yt-dlp")
                             Toast(self, "Update Complete", f"yt-dlp updated to v{val}", "✅")
                         else:
                             Toast(self, "Update Failed", f"Could not update: {val[:40]}", "⚠")
@@ -710,6 +950,7 @@ class KlipwerkApp(ctk.CTk):
                 settings_module.save(self.settings)
         except Exception:
             pass
+        self._persist_queue_now()
         self._clip_watcher.stop()
         self._downloader.shutdown()
         self.destroy()

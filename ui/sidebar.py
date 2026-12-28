@@ -29,7 +29,6 @@ class Sidebar(ctk.CTkFrame):
         parent,
         on_nav,
         settings: dict | None = None,
-        on_theme_toggle=None,
         on_update_click=None,
         **kwargs,
     ):
@@ -42,12 +41,12 @@ class Sidebar(ctk.CTkFrame):
             **kwargs,
         )
         self.on_nav = on_nav
-        self.on_theme_toggle = on_theme_toggle
         self.on_update_click = on_update_click
 
         self._active = "queue"
         self._queue_count = 0
         self._failed_count = 0
+        self._history_count = 0
         self._latest_version = ""
 
         self.grid_propagate(False)
@@ -87,6 +86,9 @@ class Sidebar(ctk.CTkFrame):
         # 2. Failed row
         self._create_row("failed", "warning-circle", "Failed", has_count=True)
 
+        # 3. History row
+        self._create_row("history", "clock-counter-clockwise" if False else "floppy-disk", "History", has_count=True)
+
         # Pinned Bottom Section
         self._bottom_frame = ctk.CTkFrame(self, fg_color="transparent")
         self._bottom_frame.pack(side="bottom", fill="x", padx=4, pady=(0, 10))
@@ -94,6 +96,23 @@ class Sidebar(ctk.CTkFrame):
         # Hairline divider
         self._bottom_divider = ctk.CTkFrame(self._bottom_frame, height=1, fg_color=BORDER_COLOR, border_width=0)
         self._bottom_divider.pack(fill="x", padx=2, pady=(0, 6))
+
+        # Update badge (shown only when a newer yt-dlp version is available)
+        self._update_btn = ctk.CTkButton(
+            self._bottom_frame,
+            text="Update yt-dlp",
+            image=get_icon("arrows-clockwise", size=14, color=ACCENT_PRIMARY),
+            compound="left",
+            height=26,
+            corner_radius=4,
+            font=ctk.CTkFont(family=FONT_UI, size=11, weight="bold"),
+            fg_color=ROW_BG_QUEUED,
+            hover_color=BG_HOVER,
+            text_color=ACCENT_PRIMARY,
+            border_width=1,
+            border_color=ACCENT_PRIMARY,
+            command=self._handle_update_click,
+        )
 
         # Pinned Settings row
         self._create_row("settings", "gear-six", "Settings", has_count=False, parent=self._bottom_frame)
@@ -234,6 +253,22 @@ class Sidebar(ctk.CTkFrame):
                 if f_cnt:
                     f_cnt.configure(text_color=TEXT_MUTED)
 
+        # History styling
+        hist_selected = (self._active == "history")
+        h_frame = self._row_frames.get("history")
+        h_ind = self._indicators.get("history")
+        h_ico = self._icons.get("history")
+        h_lbl = self._labels.get("history")
+        h_cnt = self._counts.get("history")
+
+        if h_frame and h_ind and h_ico and h_lbl:
+            h_frame.configure(fg_color=ROW_BG_QUEUED if hist_selected else "transparent")
+            h_ind.configure(fg_color=ACCENT_PRIMARY if hist_selected else "transparent")
+            h_ico.configure(image=get_icon("floppy-disk", size=20, color=ACCENT_PRIMARY if hist_selected else TEXT_SECONDARY))
+            h_lbl.configure(text_color=ACCENT_PRIMARY if hist_selected else TEXT_SECONDARY)
+            if h_cnt:
+                h_cnt.configure(text_color=ACCENT_PRIMARY if hist_selected else TEXT_MUTED)
+
         # Settings styling
         set_selected = (self._active == "settings")
         s_frame = self._row_frames.get("settings")
@@ -247,13 +282,30 @@ class Sidebar(ctk.CTkFrame):
             s_ico.configure(image=get_icon("gear-six", size=20, color=TEXT_PRIMARY if set_selected else TEXT_SECONDARY))
             s_lbl.configure(text_color=TEXT_PRIMARY if set_selected else TEXT_SECONDARY)
 
-    def update_counts(self, queue_count: int = 0, failed_count: int = 0) -> None:
+    def _handle_update_click(self) -> None:
+        if self.on_update_click and self._latest_version:
+            self.on_update_click(self._latest_version)
+
+    def show_update_badge(self, latest_version: str) -> None:
+        self._latest_version = latest_version
+        self._update_btn.configure(text=f"Update v{latest_version[:10]}")
+        self._update_btn.pack(fill="x", padx=2, pady=(0, 6), before=self._row_frames["settings"])
+
+    def hide_update_badge(self) -> None:
+        self._latest_version = ""
+        self._update_btn.pack_forget()
+
+    def update_counts(self, queue_count: int = 0, failed_count: int = 0, history_count: int | None = None) -> None:
         self._queue_count = queue_count
         self._failed_count = failed_count
+        if history_count is not None:
+            self._history_count = history_count
 
         if "queue" in self._counts:
             self._counts["queue"].configure(text=str(queue_count))
         if "failed" in self._counts:
             self._counts["failed"].configure(text=str(failed_count))
+        if "history" in self._counts and history_count is not None:
+            self._counts["history"].configure(text=str(history_count))
 
         self._apply_active_styles()

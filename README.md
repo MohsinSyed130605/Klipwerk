@@ -42,7 +42,7 @@ Choose the appropriate package for your operating system:
 - ⚙️ **Custom yt-dlp Arguments & Proxies** — Pass custom proxy, user-agent, or cookies for geo-blocked streams
 - 🛡️ **Duplicate Detection** — Configurable duplicate protection to avoid accidental re-downloads
 - 🚀 **Built-in yt-dlp Auto-Updater** — One-click update in the sidebar to maintain continuous compatibility with site changes
-- 🎨 **Claymorphic Tactile Design** — Ergonomic soft-clay buttons, smooth badges, and Dark/Light mode toggle
+- 🎨 **Dark Claymorphic Design** — Ergonomic soft-clay buttons, crisp typography, and dark-themed claymorphism UI
 - 🔔 **Interactive Toast Notifications** — Desktop notifications with direct file reveal in Windows Explorer and Linux file managers
 
 ---

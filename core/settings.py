@@ -7,7 +7,6 @@ from pathlib import Path
 
 DEFAULTS: dict = {
     "output_dir": str(Path.home() / "Downloads"),
-    "theme": "dark",          # "dark" | "light" | "system"
     "max_concurrent": 3,      # 1-5
     "default_quality": "Best (auto)",
     "default_format": "MP4",
@@ -18,21 +17,33 @@ DEFAULTS: dict = {
     "hw_accel": "auto",       # "auto" | "none" | "cuda" | "qsv" | "amf"
     "custom_args": "",        # custom yt-dlp arguments
     "font_size": 12,          # base UI font size (10-18)
+    "restore_queue": True,    # restore saved queue items on launch
+    "write_subtitles": False,
+    "subtitle_langs": "en",
+    "embed_subtitles": True,
+    "auto_subtitles": False,
+    "sponsorblock": "off",    # "off" | "mark" | "remove"
+    "cookies_from_browser": "",
 }
 
 
-def _get_config_dir(app_name: str = "Klipwerk") -> Path:
+def config_dir(app_name: str = "Klipwerk") -> Path:
     """Return OS-appropriate configuration directory for the given app name."""
     if sys.platform == "win32":
         base = os.environ.get("APPDATA")
         if base:
             return Path(base) / app_name
-    else:
-        # Linux (XDG Base Directory specification)
-        xdg = os.environ.get("XDG_CONFIG_HOME")
-        if xdg:
-            return Path(xdg) / app_name
-        return Path.home() / ".config" / app_name
+        return Path.home() / "AppData" / "Roaming" / app_name
+    # Linux (XDG Base Directory specification)
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg:
+        return Path(xdg) / app_name
+    return Path.home() / ".config" / app_name
+
+
+def _get_config_dir(app_name: str = "Klipwerk") -> Path:
+    """Backward-compatible alias for config_dir()."""
+    return config_dir(app_name)
 
 
 def _settings_path() -> Path:
@@ -50,7 +61,7 @@ def load() -> dict:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict):
-                result.update(data)
+                result.update({k: v for k, v in data.items() if k in DEFAULTS})
         except Exception:
             pass
 

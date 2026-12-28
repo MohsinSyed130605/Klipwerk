@@ -202,6 +202,106 @@ class SettingsPanel(ctk.CTkFrame):
             onvalue=True,
             offvalue=False,
             command=self._auto_save,
+        ).grid(row=r, column=0, sticky="w", padx=24, pady=(0, 10))
+        r += 1
+
+        # Restore queue on startup toggle
+        self._restore_q_var = ctk.BooleanVar(value=self._settings.get("restore_queue", True))
+        ctk.CTkSwitch(
+            self._scroll,
+            text="Restore queue on startup (in paused/ready state)",
+            variable=self._restore_q_var,
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            text_color=TEXT_PRIMARY,
+            progress_color=CLAY_PRIMARY["fg_color"],
+            onvalue=True,
+            offvalue=False,
+            command=self._auto_save,
+        ).grid(row=r, column=0, sticky="w", padx=24, pady=(0, 16))
+        r += 1
+
+        # Subtitles & SponsorBlock
+        r = self._section("Subtitles & SponsorBlock", r)
+
+        self._write_subs_var = ctk.BooleanVar(value=self._settings.get("write_subtitles", False))
+        ctk.CTkSwitch(
+            self._scroll,
+            text="Download subtitles (.srt)",
+            variable=self._write_subs_var,
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            text_color=TEXT_PRIMARY,
+            progress_color=CLAY_PRIMARY["fg_color"],
+            onvalue=True,
+            offvalue=False,
+            command=self._auto_save,
+        ).grid(row=r, column=0, sticky="w", padx=24, pady=(0, 8))
+        r += 1
+
+        self._auto_subs_var = ctk.BooleanVar(value=self._settings.get("auto_subtitles", False))
+        ctk.CTkSwitch(
+            self._scroll,
+            text="Include auto-generated subtitles",
+            variable=self._auto_subs_var,
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            text_color=TEXT_PRIMARY,
+            progress_color=CLAY_PRIMARY["fg_color"],
+            onvalue=True,
+            offvalue=False,
+            command=self._auto_save,
+        ).grid(row=r, column=0, sticky="w", padx=24, pady=(0, 8))
+        r += 1
+
+        self._embed_subs_var = ctk.BooleanVar(value=self._settings.get("embed_subtitles", True))
+        ctk.CTkSwitch(
+            self._scroll,
+            text="Embed subtitles into video containers (MP4/MKV)",
+            variable=self._embed_subs_var,
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            text_color=TEXT_PRIMARY,
+            progress_color=CLAY_PRIMARY["fg_color"],
+            onvalue=True,
+            offvalue=False,
+            command=self._auto_save,
+        ).grid(row=r, column=0, sticky="w", padx=24, pady=(0, 10))
+        r += 1
+
+        r = self._label("Subtitle languages (comma-separated, e.g. en,es,fr)", r)
+        self._sub_langs_entry = ctk.CTkEntry(
+            self._scroll,
+            height=34,
+            corner_radius=RADIUS_BUTTON,
+            font=ctk.CTkFont(family=FONT_MONO, size=11),
+            fg_color=CLAY_INPUT_BG,
+            border_width=BORDER_WIDTH_SUB,
+            border_color=CLAY_INPUT_BORDER,
+            text_color=TEXT_PRIMARY,
+            placeholder_text_color=TEXT_MUTED,
+            placeholder_text="en",
+        )
+        self._sub_langs_entry.insert(0, self._settings.get("subtitle_langs", "en"))
+        self._sub_langs_entry.grid(row=r, column=0, sticky="w", padx=24, pady=(0, 12))
+        self._sub_langs_entry.bind("<FocusOut>", lambda _e: self._auto_save())
+        r += 1
+
+        r = self._label("SponsorBlock mode", r)
+        self._sb_map = {
+            "off": "Off",
+            "mark": "Mark segments as chapters",
+            "remove": "Remove sponsor segments",
+        }
+        self._sb_rev_map = {v: k for k, v in self._sb_map.items()}
+        current_sb = self._settings.get("sponsorblock", "off")
+        self._sb_var = ctk.StringVar(value=self._sb_map.get(current_sb, "Off"))
+        ctk.CTkOptionMenu(
+            self._scroll,
+            variable=self._sb_var,
+            values=list(self._sb_map.values()),
+            width=240,
+            height=34,
+            corner_radius=RADIUS_BUTTON,
+            button_color=CLAY_PRIMARY["fg_color"],
+            button_hover_color=CLAY_PRIMARY["hover_color"],
+            command=lambda _val: self._auto_save(),
         ).grid(row=r, column=0, sticky="w", padx=24, pady=(0, 16))
         r += 1
 
@@ -283,6 +383,36 @@ class SettingsPanel(ctk.CTkFrame):
             button_hover_color=CLAY_PRIMARY["hover_color"],
             command=lambda _val: self._auto_save(),
         ).grid(row=r, column=0, sticky="w", padx=24, pady=(0, 14))
+        r += 1
+
+        # Browser cookies selector
+        r = self._label("Cookies from browser (for private or age-restricted videos)", r)
+        cookie_values = ["None", "firefox", "chrome", "chromium", "edge", "brave", "safari"]
+        cur_cookie = self._settings.get("cookies_from_browser", "") or "None"
+        if cur_cookie not in cookie_values:
+            cur_cookie = "None"
+        self._cookie_var = ctk.StringVar(value=cur_cookie)
+        ctk.CTkOptionMenu(
+            self._scroll,
+            variable=self._cookie_var,
+            values=cookie_values,
+            width=180,
+            height=34,
+            corner_radius=RADIUS_BUTTON,
+            button_color=CLAY_PRIMARY["fg_color"],
+            button_hover_color=CLAY_PRIMARY["hover_color"],
+            command=lambda _val: self._auto_save(),
+        ).grid(row=r, column=0, sticky="w", padx=24, pady=(0, 4))
+        r += 1
+
+        ctk.CTkLabel(
+            self._scroll,
+            text="Close the browser before downloading if you use Chrome/Edge on Windows.",
+            font=ctk.CTkFont(size=11),
+            text_color=TEXT_SECONDARY,
+            anchor="w",
+            wraplength=520,
+        ).grid(row=r, column=0, sticky="ew", padx=24, pady=(0, 14))
         r += 1
 
         # Custom downloader arguments
@@ -409,14 +539,20 @@ class SettingsPanel(ctk.CTkFrame):
             "max_concurrent":    int(self._conc_var.get()),
             "default_quality":   self._quality_var.get(),
             "default_format":    self._format_var.get(),
-            "theme":             "dark",
             "font_size":         self._rev_font_map.get(self._font_var.get(), 12),
             "clipboard_watcher": self._clip_var.get(),
             "ffmpeg_path":       self._ffmpeg_entry.get().strip(),
             "allow_duplicates":  self._dup_var.get(),
             "add_metadata":      self._meta_var.get(),
-            "hw_accel":          hw_accel,
-            "custom_args":       self._args_entry.get().strip(),
+            "hw_accel":             hw_accel,
+            "custom_args":          self._args_entry.get().strip(),
+            "restore_queue":        self._restore_q_var.get(),
+            "write_subtitles":      self._write_subs_var.get(),
+            "subtitle_langs":       self._sub_langs_entry.get().strip() or "en",
+            "embed_subtitles":      self._embed_subs_var.get(),
+            "auto_subtitles":       self._auto_subs_var.get(),
+            "sponsorblock":         self._sb_rev_map.get(self._sb_var.get(), "off"),
+            "cookies_from_browser": "" if self._cookie_var.get() == "None" else self._cookie_var.get(),
         }
 
     def _auto_save(self) -> None:

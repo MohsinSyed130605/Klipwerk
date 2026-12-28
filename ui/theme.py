@@ -106,6 +106,7 @@ def get_mono_font(size: int = 11, weight: str = "normal") -> ctk.CTkFont:
 BG_CANVAS         = ("#0F1113", "#0F1113")  # Page background
 BG_PANEL          = ("#17191C", "#17191C")  # Panel/bar background
 BG_SIDEBAR        = ("#131518", "#131518")  # Sidebar background
+BG_STATUS_BAR     = "#17191C"               # Bottom status bar background
 BG_ELEVATED       = ("#1B1E22", "#1B1E22")  # Elevated control background
 CLAY_CARD_BG      = ("#17191C", "#17191C")
 CLAY_CARD_HOVER   = ("#1B1F24", "#1B1F24")
@@ -115,6 +116,7 @@ BG_HOVER          = ("#1B1F24", "#1B1F24")
 
 # Borders
 BORDER_COLOR      = ("#23262A", "#23262A")  # 1px solid rgba(255,255,255,0.08)
+BORDER_SUBTLE     = "#23262A"               # Subtle hairline border
 BORDER_STRONG     = ("#2C3035", "#2C3035")  # rgba(255,255,255,0.1)
 SIDEBAR_BORDER    = ("#23262A", "#23262A")
 CLAY_CARD_BORDER  = ("#23262A", "#23262A")
